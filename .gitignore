@@ -1,0 +1,547 @@
+// Cole aqui a URL da implantação do Apps Script (termina em /exec).
+const API_URL = "COLE_A_URL_AQUI";
+
+const STATUS = ["Pendente","Em separação","Em produção","Entregue","Cancelado"];
+const CAMPOS = ["solicitante","codigo","tinta","sayer","base","litros","contrato","op","semana","ealt","amostra","retrabalho","motivo","obs"];
+const $ = id => document.getElementById(id);
+let pedidos = [], catalogo = [], admin = false, chave = "";
+
+async function api(acao, extra) {
+  // Sem cabeçalho Content-Type: assim o navegador não faz preflight, que o Apps Script não responde.
+  const r = await fetch(API_URL, { method: "POST", body: JSON.stringify({ acao, chave, ...extra }) });
+  const d = await r.json();
+  if (d.erro) throw new Error(d.erro);
+  return d;
+}
+
+const dataBR = t => { const d = new Date(t); return isNaN(d) ? "" : d.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }); };
+
+function render() {
+  const f = $("filtro").value, tb = $("tb");
+  tb.textContent = "";
+  const lista = pedidos.filter(p => !f || p.status === f).sort((a, b) => String(b.criado).localeCompare(String(a.criado)));
+  for (const p of lista) {
+    const tr = tb.insertRow();
+    const extras = [p.contrato, p.op, p.semana && "Semana: " + p.semana, p.ealt && "EALT: " + p.ealt, p.amostra && "Amostra: " + p.amostra, p.retrabalho && "Retrabalho: " + p.retrabalho];
+    for (const t of [dataBR(p.criado), [p.codigo, p.tinta].filter(Boolean).join(" - "), p.litros, p.solicitante, extras.filter(Boolean).join(" / "), [p.motivo, p.obs].filter(Boolean).join(" — ")])
+      tr.insertCell().textContent = t ?? "";
+    const td = tr.insertCell();
+    if (admin) {
+      const sel = document.createElement("select");
+      sel.setAttribute("aria-label", "Status do pedido");
+      for (const x of STATUS) sel.add(new Option(x, x));
+      sel.value = p.status;
+      sel.onchange = async () => {
+        try { await api("status", { id: p.id, status: sel.value }); p.status = sel.value; render(); }
+        catch (e) { $("msg").textContent = e.message; sel.value = p.status; }
+      };
+      td.append(sel);
+    } else {
+      const b = document.createElement("span");
+      b.className = "st s" + STATUS.indexOf(p.status);
+      b.textContent = p.status;
+      td.append(b);
+    }
+  }
+  $("vazio").textContent = lista.length ? "" : "Nenhum pedido ainda.";
+}
+
+async function carregar() {
+  const d = await api("listar");
+  pedidos = d.pedidos;
+  admin = d.admin;
+  $("csv").hidden = !admin;
+  render();
+}
+
+$("acesso").onsubmit = async e => {
+  e.preventDefault();
+  chave = $("chave").value;
+  $("vazio").textContent = "Carregando…";
+  try {
+    await carregar();
+    catalogo = (await api("catalogo")).catalogo;
+    $("cat").textContent = "";
+    for (const i of catalogo) { const o = document.createElement("option"); o.value = i.codigo; o.label = i.tinta; $("cat").append(o); }
+    $("enviar").disabled = false;
+    $("acesso").parentElement.hidden = true;
+  } catch (err) {
+    $("vazio").textContent = "";
+    alert("Não foi possível entrar: " + err.message);
+  }
+};
+
+$("codigo").addEventListener("input", () => {
+  const i = catalogo.find(x => String(x.codigo) === $("codigo").value.trim());
+  $("tinta").value = i ? i.tinta : "";
+  $("sayer").value = i ? i.sayer : "";
+  $("base").value = i ? i.base : "";
+});
+
+for (const s of STATUS) $("filtro").add(new Option(s, s));
+$("filtro").onchange = render;
+
+$("f").addEventListener("submit", async e => {
+  e.preventDefault();
+  const pedido = {};
+  for (const c of CAMPOS) pedido[c] = $(c).value.trim();
+  $("enviar").disabled = true;
+  $("msg").textContent = "Enviando…";
+  try {
+    await api("criar", { pedido });
+    $("f").reset();
+    $("solicitante").value = pedido.solicitante;
+    $("msg").textContent = "Pedido enviado.";
+    await carregar().catch(() => { $("msg").textContent = "Pedido enviado. Atualize a página para ver a lista."; });
+  } catch (err) {
+    $("msg").textContent = "Não foi possível confirmar o envio: " + err.message;
+  }
+  $("enviar").disabled = false;
+});
+
+$("csv").onclick = () => {
+  const cel = v => { let s = String(v ?? ""); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+  const linhas = [["DATA", ...CAMPOS.map(c => c.toUpperCase()), "STATUS"],
+    ...pedidos.map(p => [dataBR(p.criado), ...CAMPOS.map(c => c === "litros" ? String(p[c]).replace(".", ",") : p[c]), p.status])];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["﻿" + linhas.map(l => l.map(cel).join(";")).join("\r\n")], { type: "text/csv" }));
+  a.download = "solicitacoes-tinta.csv";
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solicitação de Tinta</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--tx:#1c2330;--mu:#667085;--bd:#d9dde5;--ac:#1f4e79}
+@media(prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--tx:#e8eaf0;--mu:#9aa3b2;--bd:#333a46;--ac:#6aa8e0}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,Segoe UI,sans-serif;padding:20px}
+main{max-width:1000px;margin:auto}
+h1{margin:0 0 4px;font-size:24px}h2{font-size:17px;margin:0 0 12px}
+.mu{color:var(--mu)}
+section{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:18px;margin-top:16px}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mu)}
+.w{grid-column:1/-1}
+input,select,textarea,button{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:8px;min-width:0}
+button{cursor:pointer}button.p{background:var(--ac);color:var(--card);border-color:var(--ac);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--bd);vertical-align:top}
+.st{display:inline-block;padding:2px 8px;border-radius:99px;font-weight:600;white-space:nowrap;border:1px solid currentColor}
+.s0{color:#b7791f}.s1{color:#3b82c4}.s2{color:#8b5cc7}.s3{color:#2f8f4e}.s4{color:#c0453b}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>Solicitação de Tinta</h1>
+<div class="mu">Preencha o pedido e acompanhe o status abaixo.</div>
+
+<section>
+<form id="acesso"><label>Código de acesso<input id="chave" type="password" required></label><div class="w"><button class="p">Entrar</button></div></form>
+</section>
+
+<section>
+<h2>Novo pedido</h2>
+<form id="f">
+<label>Nome<input id="solicitante" required maxlength="80"></label>
+<label>Código da tinta<input id="codigo" list="cat" required maxlength="40" placeholder="ex.: 4309" autocomplete="off"></label>
+<datalist id="cat"></datalist>
+<label class="w">Tinta (preenchida pelo código)<input id="tinta" maxlength="200"></label>
+<label>Código Sayerlack<input id="sayer" maxlength="40"></label>
+<label>Base<input id="base" maxlength="40"></label>
+<label>Litros<input id="litros" type="number" min="0.01" step="0.01" required></label>
+<label>Contrato<input id="contrato" maxlength="80" placeholder="ex.: A01275"></label>
+<label>OP<input id="op" maxlength="60" placeholder="ex.: FF3550"></label>
+<label>Semana da programação<input id="semana" maxlength="40"></label>
+<label>EALT<input id="ealt" maxlength="60"></label>
+<label>Amostra<input id="amostra" maxlength="80"></label>
+<label>Retrabalho<input id="retrabalho" maxlength="80"></label>
+<label>Motivo<select id="motivo"><option>FALTANTE ESTOQUE</option><option>ACERTO DE TONALIDADE</option><option>DEVOLVIDO PARA QUALIDADE</option><option>OBRA</option><option>DETALHE A PARTE</option><option>OUTRO</option></select></label>
+<label class="w">Observação<textarea id="obs" rows="2" maxlength="500"></textarea></label>
+<div class="w"><button class="p" id="enviar" disabled>Enviar pedido</button> <span id="msg" role="status" class="mu"></span></div>
+</form>
+</section>
+
+<section>
+<h2>Pedidos e status</h2>
+<div class="bar">
+<select id="filtro" aria-label="Filtrar por status"><option value="">Todos os status</option></select>
+<button id="csv" hidden>Baixar CSV (Excel)</button>
+</div>
+<div class="scroll"><table>
+<thead><tr><th>Data</th><th>Tinta</th><th>Litros</th><th>Solicitante</th><th>Contrato / OP</th><th>Motivo / Obs.</th><th>Status</th></tr></thead>
+<tbody id="tb"></tbody>
+</table></div>
+<div id="vazio" class="mu"></div>
+</section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
+
+codigo,tinta,sayer,base
+"7032","TINTA PU VERM FO5.6861.580TBH","582T","TRANSPARENTE"
+"6240","TINTA PU NUDE FO5.6861.576TBH","576T","INTERMEDIÁRIA"
+"6621","TINTA PU AZUL FO5.6861.569TBH","569T","INTERMEDIÁRIA"
+"6937","TINTA PU MARROM ESCURO FO5.6861.815TBH","815T","TRANSPARENTE"
+"6582","TINTA PU BRANCO FO5.6836.383DBH","383D","BRANCA"
+"5991","TINTA PU CINZA FO5.6836.691TBH","691T","INTERMEDIÁRIA"
+"130","TINTA PU VERMELHO 130 F05.6861.L130","L130","TRANSPARENTE"
+"168","TINTA PU AZUL Y168F05.6861.Y168","Y168","TRANSPARENTE"
+"6226","TINTA PU POLARIS BK FO5.6861.816TBH","816T","BRANCA"
+"5978","TINTA PU GRAFITE FO5.6861.790TBH","790T","TRANSPARENTE"
+"5604","TINTA PU CREME FO5.6861.822TBH","822T","BRANCA"
+"418","TINTA PU J157","J157","INTERMEDIÁRIA"
+"2487","TINTA PU DUNE FO5.6836.077HBH","O77H","BRANCA"
+"6685","TINTA PU AZUL FO5.6861.579TBH","579T","TRANSPARENTE"
+"6241","TINTA PU NUDE FO5.6861.586TBH","586T","INTERMEDIÁRIA"
+"6529","TINTA PU VERDE FO5.6836.684TBH","684T","TRANSPARENTE"
+"5608","TINTA PU CINZA FO5.6861.583TBH","583T","INTERMEDIÁRIA"
+"5992","TINTA PU CINZA FO5.6861.690TBH","690T","TRANSPARENTE"
+"6457","TINTA PU VERDE FO5.6861.574TBH","574T","INTERMEDIÁRIA"
+"2488","TINTA PU FLINT FO5.6836.094HBH","094h","TRANSPARENTE"
+"5997","TINTA PU CINZA FO5.6861.823TBH","Y50R","INTERMEDIÁRIA"
+"2485","TINTA PU NOCE FO5.6836.064EBH","064E","INTERMEDIÁRIA"
+"2489","TINTA PU BARBANTE FO5.6836.A078BH","A078","BRANCA"
+"5621","TINTA PU CINZA FO5.6861.593TBH","593T","INTERMEDIÁRIA"
+"6619","TINTA PU CINZA FO5.6861.575TBH","575T","INTERMEDIÁRIA"
+"2748","TINTA COAT SPARKLING GLASS L0660009L23","169","BASE SPARK"
+"2901","TINTA PU MICROTEXTURA SIENNA FO5 6861 N109","N109","INTERMEDIÁRIA"
+"6502","TINTA PU VERDE FO5.6861.682TBH","682T","TRANSPARENTE"
+"3296","TINTA PU LICHEN FO5.6861.822FBH","822F","INTERMEDIÁRIA"
+"4221","TINTA CONVERTER BLACK BAAPB003396L16","4221","BASE BRILHO"
+"4222","TINTA PU CHOCOLATE FO5-6861-089G","089G","TRANSPARENTE"
+"5993","TINTA PU CINZA FO5.6861.694TBH","694T","INTERMEDIÁRIA"
+"5689","TINTA PU POPPY SEED FO5.6861.048SBH","048S","TRANSPARENTE"
+"4238","TINTA CONVERTER MUD BAAPB003394L16","MUD","BASE BRILHO"
+"4302","TINTA PU MINK FO5-6861-090G","090G","TRANSPARENTE"
+"4303","TINTA PU IVORY FO5-6861-7104","7104","BRANCA"
+"5994","TINTA PU CINZA FO5.6861.788TBH","788T","INTERMEDIÁRIA"
+"5998","TINTA PU OFF WHITE FO5.6861.535NBH","535N","INTERMEDIÁRIA"
+"6491","TINTA PU VERDE FO5.6861.681TBH","681T","TRANSPARENTE"
+"6001","TINTA PU NOCCIOLLA FO5.6861.215HBH","215H","TRANSPARENTE"
+"4497","TINTA PU MICROTEXTURA PLATINUM FO5 6861 819F","819F","INTERMEDIÁRIA"
+"4501","TINTA PU VERNIZ SLATE FO5.6861.841F","089G","TRANSPARENTE"
+"4504","TINTA PU VIETNAM FO5 6861 914F","914F","TRANSPARENTE"
+"4520","TINTA PU PLUMB FO5 6861 124G","208R","INTERMEDIÁRIA"
+"4521","TINTA PU TIBET FO5.6861.185F","185F","TRANSPARENTE"
+"5407","TINTA PU MUD FO5 6861 076H","076H","TRANSPARENTE"
+"5408","TINTA PU SHAPPHIRE FO5 6861 100H","100H","TRANSPARENTE"
+"5415","TINTA PIGMENTO CLAY F05.6861.144H","144H","BRANCA"
+"5499","TINTA PU PETROLEUM FO5.6861.236H","236T","TRANSPARENTE"
+"5504","TINTA PU DIJON FO5.6861.234H","234","TRANSPARENTE"
+"5508","TINTA PU VERNIZ 202H CLOUD FO5.6861","202H","INTERMEDIÁRIA"
+"5509","TINTA PU SHADOW FO5.6861.203H","203H","TRANSPARENTE"
+"6698","TINTA PU AZUL FO5.6836.685TBH","685T","TRANSPARENTE"
+"5510","TINTA PU SILICIUM FO5.6861.258H","258h","TRANSPARENTE"
+"6638","TINTA PU MICROTEXTURA BLUSH","361T","TRANSPARENTE"
+"6645","TINTA PU MICROTEXTURA RUM","234R","TRANSPARENTE"
+"6646","TINTA PU TAUPE FO5.6836.953MBH","953T","TRANSPARENTE"
+"6648","TINTA PU WINE FO5.6896.Y016BH","Y168","TRANSPARENTE"
+"6921","TINTA PU MICROTEXTURA MARFIM FOSCO FO5.6861.624HBH","624H","BRANCA"
+"7308","TINTA PU MICROTEXTURA GREIGE ESCURO","408P","INTERMEDIÁRIA"
+"7309","TINTA PU MICROTEXTURA GREIGE CLARO","409P","BRANCA"
+"6782","TINTA PU MARROM FO5.6836.582TBH","582H","TRANSPARENTE"
+"7312","TINTA PU SAGE FO5.6861.073R","073R","INTERMEDIÁRIA"
+"7626","ACRYLACK PLUS TX PLATINUM MO1085 BAAPT004174L16","MO1085","BASE PLUS"
+"7633","ACRYLACK PLUS TX CINZA CLARO BAAPT004177L16","MO7380","BASE PLUS"
+"8194","ACRYLACK PLUS TX BROWN","8194","BASE PLUS"
+"8820","TINTA SAYERLACK G018","G018","BRANCA"
+"10803","TINTA MICROTEXTURA SAYERLACK Y157","Y157","TRANSPARENTE"
+"11604","TINTA PU FOSCO SAYERLACK N032","N032","INTERMEDIÁRIA"
+"11605","TINTA PU FOSCO SAYERLACK X148","X148","INTERMEDIÁRIA"
+"11606","TINTA PU FOSCO SAYERLACK G050","G050","BRANCA"
+"11609","TINTA PU FOSCO SAYERLACK J148","J148","INTERMEDIÁRIA"
+"42221","TINTA PU CHOCOLATE","089G","BASE BRILHO"
+"108556","TINTA MICROTEXTURA SAYERLACK H155","H155","BRANCA"
+"491","TINTA PU MICROTEXTURA FO5.6861.F157BH","F157","INTERMEDIÁRIA"
+"52566","TINTA PU CINZA FO5.6861V157.FBH","V157","BRANCA"
+"7030","TINTA PU MARROM FO5.6836.789TBH","789T","TRANSPARENTE"
+"9599","TINTA PU AREIA RAL","688E","BRANCA"
+"7089","TINTA PU MICROTEXTURA CINZA FO5.6861.L157BH","L157","TRANSPARENTE"
+"6952","TINTA PU MARROM FO5.6836.814TBH","814T","TRANSPARENTE"
+"7029","TINTA PU CAMURCA FO5.6861.824TBH","824T","INTERMEDIÁRIA"
+"4525","FO5.6861.S120B","S120","INTERMEDIÁRIA"
+"6639","TINTA PU BEVER FO5.6861.732NBH","732N","TRANSPARENTE"
+"2484","TINTA PU PRETO FO5.6836.01BH","01b","TRANSPARENTE"
+"4517","TINTA PU PRUSSIA FO5 6861 12B","112B","TRANSPARENTE"
+"7399","VERNIZ ACRILICO FOSCO JO10.7644.00","",""
+"6949","ACABAMENTO  FUNDO BASE DE AGUA YLO4.1367.00","",""
+"7632","ACRYLACK PLUS TX CINZA ESCURO BAAPT004172L16","",""
+"7624","ACRYLACK PLUS TX COPPER MO1125 BAAPT004169L16","",""
+"7627","ACRYLACK PLUS TX GOLD MO1195 BAAPT004171L16","",""
+"7625","ACRYLACK PLUS TX PLUMB MG7440 BAAPT004170L16","",""
+"7630","ACRYLACK PLUS TX SELENIUM MO1440 BAAPT004166L16","",""
+"7623","ACRYLACK PLUS TX ZINC MG7335 BAAPT004168L16","",""
+"3519","ATIVADOR BRILHO NORCLEAN","",""
+"7173","ATIVADOR PARA LACKCURE UA.618L5","",""
+"2683","CATALISADOR ACELERADOR BASE BEZXX001315K1","",""
+"4696","CATALISADOR ACELERADOR CV010 BPCXX003457L1","",""
+"2684","CATALISADOR ACELERADOR LV 93","",""
+"3046","CATALISADOR ACELERADOR MASSA PLASTICA","",""
+"4528","CATALISADOR ACELERADOR PA 2988 QT","",""
+"7573","CATALISADOR FC 7065","",""
+"1032","CATALISADOR POLIESTER PC 2992 FG","",""
+"1040","CATALISADOR PU FC 6902","",""
+"4993","CATALISADOR PU M 240","",""
+"6441","CATALISADOR PU VIDRO FC7074","",""
+"4482","CATALISADOR VERNIZ FC 6930","",""
+"2278","CLIENT  ABRASIVA FINA PARA POLIMENTO COTTON","",""
+"2276","CLIENT  POLISH PARA POLIMENTO PO91L","",""
+"6863","COLA FIO PARA LAMINAS","",""
+"488","DESENGRAXANTE BDFT850","",""
+"7174","DILUENTE DF.4073.LT  PARA VERNIZ UV PISTOLA / SPUZZA","",""
+"7318","LIQUIDO POLARSHINE 12","",""
+"7169","PRIMER FL 6699 02","",""
+"7574","RETARDADOR DEZ.8008","",""
+"6485","SELANTE ADESIVO TRANSPARENTE 1","",""
+"825","SILUENTE MEDIO BDPU809.18","",""
+"92","SOLUCAO DESLIZANTE GG.3833L5","",""
+"2934","SOLVENTE   CLEAN 900","",""
+"2692","SOLVENTE DILUENTE BDXXX000003L18","",""
+"1030","SOLVENTE DILUENTE DF 4068 TB","",""
+"1031","SOLVENTE DILUENTE DP 4302 TB","",""
+"2892","SOLVENTE DILUENTE DU 671","",""
+"1029","SOLVENTE DILUENTE DU 681","",""
+"2279","SOLVENTE DILUENTE PARA POLIMENTO","",""
+"7598","TINGIDOR A ROLO PLATINUM WOOD 23.1014.CK.TMA","",""
+"943","TINTA ACABAMENTO BA BONECA/PISTOLA YLO1.1118.00BA","",""
+"2538","TINTA ACABAMENTO UV ALTO RELEVO UO20.3194.00BD","",""
+"2537","TINTA ACABAMENTO UV CINZA K157 UL.2526.K157BD","",""
+"7296","TINTA ACABAMENTO UV FOSCO UO10.3262.00BD","",""
+"7303","TINTA ACABAMENTO UV FUNDO BRANCO UL 2537 857","",""
+"2283","TINTA ACABAMENTO UV PALHA FOSCO UO20.3257.640BBH","",""
+"5603","TINTA ACRYLACK MICROTEXTURA CINZA CLARO","",""
+"2752","TINTA BASE ACRYLUX CONVERTER BAATB002665L12","",""
+"3044","TINTA BASE PRIMER P8215","",""
+"4219","TINTA CONVERTER BRANCO BAAPB003424L16","",""
+"4246","TINTA CONVERTER FLINT BAAPB003140L16","",""
+"4245","TINTA CONVERTER IVORY BAAPB003420L16","",""
+"4244","TINTA CONVERTER MINK BAAPB003393L16","",""
+"4226","TINTA CONVERTER NUT BAAPB003395L16","",""
+"4224","TINTA CONVERTER QUARTZ BAAPB003397L16","",""
+"5072","TINTA COPPER MO1125  BAAPT003158L16","",""
+"476","TINTA G200","",""
+"1277","TINTA METALIZADO CINZA CLARO BTP01498L20","",""
+"7337","TINTA METALLIC GOLD 29 819","",""
+"7170","TINTA NORDENTE WALNUT 23.0606CK.TM","",""
+"1868","TINTA PIGMENTO COARSE LENS SILVER L0290896L3.75","",""
+"2744","TINTA PIGMENTO COLD BLUE L0290663L1","",""
+"2702","TINTA PIGMENTO GOLDEN YELLOW 2 L0290617L1","",""
+"1792","TINTA PIGMENTO LIGHT BLUE L0290668L1","",""
+"1802","TINTA PIGMENTO LIGHT RED L0290654L1","",""
+"1871","TINTA PIGMENTO MATTING AGENT L0290997L3.75","",""
+"1866","TINTA PIGMENTO MEDIUM SILVER L0290894L3.75","",""
+"1814","TINTA PIGMENTO MICA FINE WHITE L0290885L1","",""
+"1816","TINTA PIGMENTO MICA MEDIUM WHITE L0290887L1","",""
+"1798","TINTA PIGMENTO ORANGE YELLOW L0290621L1","",""
+"2710","TINTA PIGMENTO OXIDE RED L0290633L1","",""
+"1782","TINTA PIGMENTO PALE OXIDE YELLOW L0290613L1","",""
+"4522","TINTA PIGMENTO PLUM FO5 6861 5304","",""
+"1801","TINTA PIGMENTO RUBY RED L0290643L1","",""
+"1787","TINTA PIGMENTO SOL VIO L0290658L1","",""
+"1797","TINTA PIGMENTO TRANSPARENT SOLID YELLOW L0290614L1","",""
+"2749","TINTA POLIESTER BRANCO BEFPX001153K25","",""
+"2750","TINTA POLIESTER PRETO BEFPX001027K25","",""
+"1026","TINTA PRIMER UV BARBANTE UL 2610 8669","",""
+"1027","TINTA PRIMER UV BRANCO UL 2610 02","",""
+"7603","TINTA PRIMER UV DOVE ULA2411.598IDH","",""
+"2259","TINTA PRIMER UV DOVE 2411 598 IBD","",""
+"5328","TINTA PRIMER UV DUNA PLUV 3055 081H","",""
+"5327","TINTA PRIMER UV DUNA UL 2610 080H","",""
+"7605","TINTA PRIMER UV NOCE ULA2411.084HBD","",""
+"7604","TINTA PRIMER UV QUARTZ ULA2411.049RBD","",""
+"4080","TINTA PU ALTO SOLIDO FUNDO FL 6311.00LT","",""
+"5034","TINTA PU ANTRACITE ROSE FO5.6836.835KBH","",""
+"4510","TINTA PU BERGAMOT FO5 6861 099G","",""
+"7572","TINTA PU BLUE HEATHER FO5.0680.CK","",""
+"5503","TINTA PU CAYENNE FO5.6861.235H","",""
+"5690","TINTA PU CHUMBO FO5.6861.787TBH","",""
+"4511","TINTA PU CYTRUS FO5 6861 100G","",""
+"4523","TINTA PU DELHI FO5 6861 673F","",""
+"2486","TINTA PU DOVE FO5.6836.075HBH","",""
+"6640","TINTA PU GINGER FO5.6861.624HBH","",""
+"478","TINTA PU GRAFITO","",""
+"582","TINTA PU G157","",""
+"4665","TINTA PU IRON MO1210","",""
+"5511","TINTA PU MICROTEXTURA AUBERGINE FO5.6861.205H","",""
+"7091","TINTA PU MICROTEXTURA BEGE G101 FO5.6861.G101BH","",""
+"997","TINTA PU MICROTEXTURA GREEN FO5 6861 455 D","",""
+"6760","TINTA PU MICROTEXTURA LONDON FOG LN02","",""
+"6936","TINTA PU MICROTEXTURA OLIVER LN18 FO5.6836.955MBH","",""
+"7310","TINTA PU MICROTEXTURA SKY","",""
+"7154","TINTA PU MICROTEXTURA VERDE FO5.6861.M052BH","",""
+"601","TINTA PU MICROTEXTURA VERDE N050","",""
+"5999","TINTA PU NUDE FO5.6861.587TBH","",""
+"6644","TINTA PU OLIVE FO5.6836.955M","",""
+"5046","TINTA PU PLUMB BAAPT003163","",""
+"5409","TINTA PU QUARTZ FO5 6861 145H","",""
+"5041","TINTA PU ROSE GOLD BAAPT003164","",""
+"4505","TINTA PU SICILY LEMON FO5.6861.915F","",""
+"5042","TINTA PU SILVER BAAPT003161","",""
+"5405","TINTA PU SILVER FO5 6861 074H","",""
+"126","TINTA PU SW 6461","",""
+"800","TINTA PU SW 7103","",""
+"7227","TINTA PU S168","",""
+"5040","TINTA PU ZINC BAAPT003164","",""
+"2927","TINTA REMOLACK GEL DD491","",""
+"6993","TINTA RETARDADOR P/ ELETROSTATICO DEZ.8008LT","",""
+"4526","TINTA SELADOR JL 7707 00 ACR","",""
+"4530","TINTA TINGIDOR TEAK TE 3550 042G","",""
+"6460","TINTA UV BASE FUNDO UL .2493.00BD","",""
+"1020","TINTA UV BRANCO UO 20 3257 384 D","",""
+"7599","TINTA UV DOVE UOA2033254.599IBH","",""
+"5326","TINTA UV DUNA UO 20 3255 079H","",""
+"2260","TINTA UV FOSCO DOVE UO20 3254 599IBH","",""
+"4044","TINTA UV FOSCO QUARTZ UO20 3254 145HBH","",""
+"4632","TINTA UV LINHO PLUV.3050.528KBD","",""
+"4633","TINTA UV LINHO UL.2526.529KBD","",""
+"5329","TINTA UV NOCE UO20 3254 082HBH","",""
+"1022","TINTA UV PRIMER PLUV 2238","",""
+"4043","TINTA UV QUARTZ II PLUV 2411 049RBD","",""
+"6774","TINTA UV QUARTZ UL 2537 145HBD","",""
+"7601","TINTA UV QUARTZ UOA203254.145HBH","",""
+"4243","TINTA UV VERNIZ UB 3323 00BH","",""
+"4527","TINTA VERNIZ ACRILICO FOSCO JO2 7636 00","",""
+"3251","TINTA VERNIZ AY 126 BAATF001000L20 GL20","",""
+"7307","TINTA VERNIZ AY 88UNI-CO BAFTX001643L20 GL20","",""
+"3627","TINTA VERNIZ MICROTEXTURA BAATT002896K20 TRANSPARENTE","",""
+"15000","TINTA V030","",""
+"490","WASH PRIMER COM CATALIZADOR RFAP110AB","",""
+"10828","SAYERCOLOR ACRIL 7589A BRONZE 347X","",""
+"1037","CATALISADOR PU FC 6912","",""
+"9217","INTERMEDIÁRIA","",""
+"9218","TRANSPARENTE","",""
+"9216","BRANCA","",""
+"7853","BASE PLUS","",""
+"2751","CONVERTE BRANCA","",""
+
+# Passo a passo: formulário de tinta no GitHub Pages
+
+## 1. Criar a conta no GitHub
+1. Abra https://github.com/signup
+2. Informe seu e-mail, crie uma senha e escolha um nome de usuário (ele aparece no endereço do site).
+3. Resolva a verificação, se aparecer, e digite o código que chega no e-mail.
+4. Entre na conta. Se perguntar sobre plano, o **Free** basta.
+5. Recomendado: em Settings > Password and authentication, ative a verificação em duas etapas.
+
+## 2. Preparar a planilha e a API (Apps Script)
+1. Crie uma planilha nova no Google Sheets.
+2. Abra **Extensões > Apps Script**, apague o conteúdo, cole `apps-script/Codigo.gs` e salve.
+3. No editor, escolha a função `configurar`, clique em **Executar** e autorize.
+4. Em **Configurações do projeto (engrenagem) > Propriedades do script**, crie `CHAVE` (equipe) e `CHAVE_ADMIN` (quem muda status). Use códigos longos e diferentes.
+5. Na planilha, abra a aba **Catalogo** > Arquivo > Importar > Fazer upload > `catalogo.csv` > **Substituir página atual**.
+   **Desmarque** "Converter texto em números, datas e fórmulas", para não estragar códigos como 094h e 064E.
+6. No Apps Script: **Implantar > Nova implantação > App da Web**. Executar como: **Eu**. Quem pode acessar: **Qualquer pessoa**.
+7. Copie a URL que termina em `/exec`.
+
+## 3. Ligar o formulário à API
+Abra `docs/app.js` no Bloco de Notas e troque `COLE_A_URL_AQUI` pela URL copiada. Salve.
+
+## 4. Publicar no GitHub Pages
+1. No GitHub: **+ > New repository**, nome `solicitacao-tinta`, **Public**, marque **Add a README file** e crie.
+2. **Add file > Upload files** e arraste a **pasta `docs` inteira**. Clique em **Commit changes**.
+   Envie só a `docs`. O `catalogo.csv` não deve ir para o GitHub.
+3. **Settings > Pages** > Source: **Deploy from a branch** > Branch `main`, pasta `/docs` > **Save**.
+4. Aguarde alguns minutos. O endereço será `https://SEU-USUARIO.github.io/solicitacao-tinta/`
+
+## Testar
+Entre com a `CHAVE`, envie um pedido e veja a linha na aba **Pedidos**. Entre com a `CHAVE_ADMIN` para mudar o status e baixar o CSV.
+
+## Atenção
+- A página é pública. Sem o código de acesso ninguém lê nem envia pedidos, mas quem tem o código vê todos.
+- Confirme com a empresa se esses dados podem ficar em uma conta pessoal do Google.
+- Se mudar o `Codigo.gs`: **Implantar > Gerenciar implantações > editar > Nova versão** (a URL continua a mesma).
+
+// API da Solicitação de Tinta. Cole em: Planilha > Extensões > Apps Script.
+// Em Configurações do projeto > Propriedades do script, crie:
+//   CHAVE        = código de acesso da equipe
+//   CHAVE_ADMIN  = código de quem muda o status (diferente da CHAVE)
+
+const CAMPOS = ['solicitante','codigo','tinta','sayer','base','litros','contrato','op','semana','ealt','amostra','retrabalho','motivo','obs'];
+const STATUS = ['Pendente','Em separação','Em produção','Entregue','Cancelado'];
+const CABECALHO = ['id','criado'].concat(CAMPOS, ['status']);
+
+// Rode uma vez pelo editor para criar as abas.
+function configurar() {
+  const ss = SpreadsheetApp.getActive();
+  if (!ss.getSheetByName('Pedidos')) ss.insertSheet('Pedidos').appendRow(CABECALHO);
+  if (!ss.getSheetByName('Catalogo')) ss.insertSheet('Catalogo').appendRow(['codigo','tinta','sayer','base']);
+}
+
+function doPost(e) {
+  try {
+    const req = JSON.parse(e.postData.contents);
+    const props = PropertiesService.getScriptProperties();
+    const chaveAdmin = props.getProperty('CHAVE_ADMIN');
+    const chave = props.getProperty('CHAVE');
+    const admin = !!chaveAdmin && req.chave === chaveAdmin;
+    if (!admin && !(chave && req.chave === chave)) return json({ erro: 'Código de acesso inválido.' });
+
+    if (req.acao === 'listar') return json({ admin: admin, pedidos: linhas('Pedidos') });
+    if (req.acao === 'catalogo') return json({ catalogo: linhas('Catalogo') });
+    if (req.acao === 'criar') return comTrava(() => criar(req.pedido || {}));
+    if (req.acao === 'status') {
+      if (!admin) return json({ erro: 'Sem permissão para mudar status.' });
+      return comTrava(() => mudarStatus(req.id, req.status));
+    }
+    return json({ erro: 'Ação desconhecida.' });
+  } catch (err) {
+    console.error(err);
+    return json({ erro: 'Erro no servidor.' });
+  }
+}
+
+function criar(p) {
+  const litros = Number(p.litros);
+  if (!String(p.solicitante || '').trim() || !String(p.codigo || '').trim() || !(litros > 0)) {
+    return json({ erro: 'Preencha nome, código e litros.' });
+  }
+  const valores = CAMPOS.map(c => c === 'litros' ? litros : texto(p[c]));
+  aba('Pedidos').appendRow([Utilities.getUuid(), new Date().toISOString()].concat(valores, ['Pendente']));
+  return json({ ok: true });
+}
+
+function mudarStatus(id, status) {
+  if (STATUS.indexOf(status) < 0) return json({ erro: 'Status inválido.' });
+  const sh = aba('Pedidos');
+  const ids = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map(l => l[0]);
+  const i = ids.indexOf(id);
+  if (i < 1) return json({ erro: 'Pedido não encontrado.' });
+  sh.getRange(i + 1, CABECALHO.indexOf('status') + 1).setValue(status);
+  return json({ ok: true });
+}
+
+// O apóstrofo mantém como texto (preserva zeros à esquerda e bloqueia fórmulas).
+function texto(v) {
+  const s = String(v || '').trim().slice(0, 500);
+  return s ? "'" + s : '';
+}
+
+function aba(nome) {
+  return SpreadsheetApp.getActive().getSheetByName(nome);
+}
+
+function linhas(nome) {
+  const dados = aba(nome).getDataRange().getValues();
+  const cab = dados.shift();
+  return dados.map(l => Object.fromEntries(cab.map((c, i) => [c, l[i]])));
+}
+
+function comTrava(fn) {
+  const trava = LockService.getScriptLock();
+  trava.waitLock(20000);
+  try { return fn(); } finally { trava.releaseLock(); }
+}
+
+function json(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
